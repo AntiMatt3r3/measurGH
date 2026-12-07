@@ -6,10 +6,9 @@ function card(o){
  const href=o.href||`${BASE}measure/${o.slug}/`;
  const isFamily=o.entityType==='group',groupedIndicator=o.groupKind==='indicator_group';
  const scopeLabel=o.measurementScope==='GAMBLING_FOCUSED'?'Gambling-focused':o.measurementScope==='BROADER'?'Broader measure':'';
- const qualification=o.evidenceQualification?`<p class="small-note"><strong>Things to consider:</strong> ${esc(o.evidenceQualification.length>190?o.evidenceQualification.slice(0,190).trimEnd()+'…':o.evidenceQualification)} <span>See details.</span></p>`:'';
  const impact=o.academicImpact;
  const citations=impact?`<div class="result-attribute"><strong>Citations:</strong> <span title="${esc([impact.database,impact.retrievedDate?`retrieved ${impact.retrievedDate}`:''].filter(Boolean).join(' · '))}">${impact.count==null?'Not available':Number(impact.count).toLocaleString('en-GB')}</span>${impact.attributedForm&&impact.count!=null?` <span class="result-attribution">(${esc(impact.attributedForm)})</span>`:''}</div>`:'';
- return `<a class="result-card" data-citations="${impact?.count??''}" href="${esc(href)}"><h2>${isFamily?`<span class="family-marker">${groupedIndicator?'Group':'Family'}</span> `:''}${esc(o.name)}${o.acronym?` <span class="small-note">(${esc(o.acronym)})</span>`:''}</h2><p>${esc(o.primaryConstruct||o.subtype||o.approach)}</p>${qualification}<div class="result-meta"><div class="result-attribute"><strong>Collection:</strong> ${esc(scopeLabel)}</div><div class="result-attribute"><strong>Type:</strong> ${isFamily?`Related ${groupedIndicator?'indicators':'measures'} (${(o.memberOptions||[]).length} options)` :esc(typeLabel(o))}</div>${citations}</div></a>`
+ return `<a class="result-card" data-citations="${impact?.count??''}" href="${esc(href)}"><h2>${isFamily?`<span class="family-marker">${groupedIndicator?'Group':'Family'}</span> `:''}${esc(o.name)}${o.acronym?` <span class="small-note">(${esc(o.acronym)})</span>`:''}</h2><p>${esc(o.primaryConstruct||o.subtype||o.approach)}</p><div class="result-meta"><div class="result-attribute"><strong>Collection:</strong> ${esc(scopeLabel)}</div><div class="result-attribute"><strong>Type:</strong> ${isFamily?`Related ${groupedIndicator?'indicators':'measures'} (${(o.memberOptions||[]).length} options)` :esc(typeLabel(o))}</div>${citations}</div></a>`
 }
 function familyCard(o){
  const n=o.matchingCount||(o.memberOptions||[]).length,groupedIndicator=o.groupKind==='indicator_group';
@@ -77,24 +76,38 @@ function groupedCards(rows,scope){
  }).join('');
 }
 
+function readDiscoveryState(view){
+ const state=typeof history!=='undefined'?history.state?.measureGHDiscovery:null;
+ return state?.view===view?state:null;
+}
+function saveDiscoveryState(view,state){
+ if(typeof history==='undefined')return;
+ try{history.replaceState({...history.state,measureGHDiscovery:{view,...state}},'')}catch(e){/* Filtering still works if browser history is restricted. */}
+}
+function savedVisible(value){return Number.isSafeInteger(value)&&value>=60?Math.min(value,600):60;}
+
 (async()=>{
  const all=await loadCatalog();const taxonomy=await fetch('/measurGH/assets/discovery-taxonomy.json').then(r=>r.json());
  const approaches=['All',...new Set(all.map(o=>o.approach).filter(Boolean))];
  const filters=document.querySelector('#filters'),q=document.querySelector('#q'),topic=document.querySelector('#exploreTopic'),scope=document.querySelector('#exploreScope');
  const results=document.querySelector('#results'),count=document.querySelector('#count');
  const params=new URLSearchParams(location.search);
- let active=params.get('approach')||'All',visible=60;
+ const saved=readDiscoveryState('explore');
+ const initialApproach=saved?.approach??params.get('approach');
+ let active=approaches.includes(initialApproach)?initialApproach:'All',visible=savedVisible(saved?.visible);
  const more=document.querySelector('#exploreMore'),sort=document.querySelector('#exploreSort');
- scope.value=['GAMBLING_FOCUSED','BROADER','ALL'].includes(params.get('scope'))?params.get('scope'):'GAMBLING_FOCUSED';
- q.value=params.get('q')||'';
- function refillTopics(){
-  const prev=topic.value||params.get('topic')||'';
+ const initialScope=saved?.scope??params.get('scope');
+ scope.value=['GAMBLING_FOCUSED','BROADER','ALL'].includes(initialScope)?initialScope:'GAMBLING_FOCUSED';
+ q.value=saved?.q??params.get('q')??'';
+ if(sort)sort.value=saved?.sort==='most-cited'?'most-cited':'default';
+ function refillTopics(prev=topic.value){
   const available=new Set(exactFormOptions(all).filter(o=>scope.value==='ALL'||o.measurementScope===scope.value).flatMap(o=>o.topicIds||[]));
   topic.innerHTML='<option value="">All topics</option>';
   for(const t of taxonomy.topics.filter(t=>available.has(t.id)&&(scope.value==='ALL'||t.scope===scope.value))){const option=document.createElement('option');option.value=t.id;option.textContent=t.label;topic.appendChild(option)}
   topic.value=available.has(prev)?prev:'';
  }
- filters.innerHTML=approaches.map(a=>`<button class="filter-btn ${a===active?'active':''}" data-a="${esc(a)}" aria-pressed="${a===active?'true':'false'}">${esc(a)}</button>`).join('');
+ function drawApproaches(){filters.innerHTML=approaches.map(a=>`<button class="filter-btn ${a===active?'active':''}" data-a="${esc(a)}" aria-pressed="${a===active?'true':'false'}">${esc(a)}</button>`).join('')}
+ drawApproaches();
  function render(reset=false){
   if(reset)visible=60;
   const term=q.value.trim(),chosenTopic=topic.value;
@@ -142,11 +155,13 @@ function groupedCards(rows,scope){
   if(fallback.length){results.innerHTML+=`<section class="collection-results related-collection"><h2>Named matches in the other collection</h2><p class="small-note">These are outside your selected collection.</p><div class="result-grid">${fallback.slice(0,12).map(card).join('')}</div></section>`}
   more.hidden=visibleRows.length>=rows.length;
   more.textContent=`Show more results (${visibleRows.length} of ${rows.length})`;
+  saveDiscoveryState('explore',{scope:scope.value,q:q.value,topic:topic.value,approach:active,sort:sort?.value,visible});
  }
  more.addEventListener('click',()=>{visible+=60;render()});
  filters.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;active=b.dataset.a;filters.querySelectorAll('button').forEach(x=>(x.classList.toggle('active',x===b),x.setAttribute('aria-pressed',String(x===b))));render(true)});
  q.addEventListener('input',()=>render(true));
  scope.addEventListener('change',()=>{refillTopics();render(true)});
  topic.addEventListener('change',()=>render(true));sort?.addEventListener('change',()=>render(true));
- refillTopics();render(true);
+ document.querySelector('#resetExplore')?.addEventListener('click',()=>{q.value='';topic.value='';active='All';drawApproaches();render(true)});
+ refillTopics(saved?.topic??params.get('topic')??'');render();
 })();

@@ -6,10 +6,9 @@ function card(o){
  const href=o.href||`${BASE}measure/${o.slug}/`;
  const isFamily=o.entityType==='group',groupedIndicator=o.groupKind==='indicator_group';
  const scopeLabel=o.measurementScope==='GAMBLING_FOCUSED'?'Gambling-focused':o.measurementScope==='BROADER'?'Broader measure':'';
- const qualification=o.evidenceQualification?`<p class="small-note"><strong>Things to consider:</strong> ${esc(o.evidenceQualification.length>190?o.evidenceQualification.slice(0,190).trimEnd()+'…':o.evidenceQualification)} <span>See details.</span></p>`:'';
  const impact=o.academicImpact;
  const citations=impact?`<div class="result-attribute"><strong>Citations:</strong> <span title="${esc([impact.database,impact.retrievedDate?`retrieved ${impact.retrievedDate}`:''].filter(Boolean).join(' · '))}">${impact.count==null?'Not available':Number(impact.count).toLocaleString('en-GB')}</span>${impact.attributedForm&&impact.count!=null?` <span class="result-attribution">(${esc(impact.attributedForm)})</span>`:''}</div>`:'';
- return `<a class="result-card" data-citations="${impact?.count??''}" href="${esc(href)}"><h2>${isFamily?`<span class="family-marker">${groupedIndicator?'Group':'Family'}</span> `:''}${esc(o.name)}${o.acronym?` <span class="small-note">(${esc(o.acronym)})</span>`:''}</h2><p>${esc(o.primaryConstruct||o.subtype||o.approach)}</p>${qualification}<div class="result-meta"><div class="result-attribute"><strong>Collection:</strong> ${esc(scopeLabel)}</div><div class="result-attribute"><strong>Type:</strong> ${isFamily?`Related ${groupedIndicator?'indicators':'measures'} (${(o.memberOptions||[]).length} options)` :esc(typeLabel(o))}</div>${citations}</div></a>`
+ return `<a class="result-card" data-citations="${impact?.count??''}" href="${esc(href)}"><h2>${isFamily?`<span class="family-marker">${groupedIndicator?'Group':'Family'}</span> `:''}${esc(o.name)}${o.acronym?` <span class="small-note">(${esc(o.acronym)})</span>`:''}</h2><p>${esc(o.primaryConstruct||o.subtype||o.approach)}</p><div class="result-meta"><div class="result-attribute"><strong>Collection:</strong> ${esc(scopeLabel)}</div><div class="result-attribute"><strong>Type:</strong> ${isFamily?`Related ${groupedIndicator?'indicators':'measures'} (${(o.memberOptions||[]).length} options)` :esc(typeLabel(o))}</div>${citations}</div></a>`
 }
 function familyCard(o){
  const n=o.matchingCount||(o.memberOptions||[]).length,groupedIndicator=o.groupKind==='indicator_group';
@@ -77,6 +76,16 @@ function groupedCards(rows,scope){
  }).join('');
 }
 
+function readDiscoveryState(view){
+ const state=typeof history!=='undefined'?history.state?.measureGHDiscovery:null;
+ return state?.view===view?state:null;
+}
+function saveDiscoveryState(view,state){
+ if(typeof history==='undefined')return;
+ try{history.replaceState({...history.state,measureGHDiscovery:{view,...state}},'')}catch(e){/* Filtering still works if browser history is restricted. */}
+}
+function savedVisible(value){return Number.isSafeInteger(value)&&value>=60?Math.min(value,600):60;}
+
 const selected={topic:new Set(),approach:new Set(),source:new Set(),population:new Set(),recall:new Set()};
 const labels={topic:'Any topic',approach:'Any way to measure',source:'Any information source',population:'Any population or setting',recall:'Any recall or observation period'};
 let options={
@@ -91,8 +100,10 @@ function matches(o,key){const wanted=[...selected[key]];return !wanted.length||w
 (async()=>{
  const all=(await loadCatalog()).filter(o=>o.chooser!==false);
  const taxonomy=await fetch('/measurGH/assets/discovery-taxonomy.json').then(r=>r.json());
- const scope=document.querySelector('#chooseScope');scope.value='GAMBLING_FOCUSED';
- const results=document.querySelector('#chooseResults'),count=document.querySelector('#chooseCount'),more=document.querySelector('#chooseMore'),sort=document.querySelector('#chooseSort');let visible=60;
+ const saved=readDiscoveryState('choose');
+ const scope=document.querySelector('#chooseScope');scope.value=['GAMBLING_FOCUSED','BROADER','ALL'].includes(saved?.scope)?saved.scope:'GAMBLING_FOCUSED';
+ const results=document.querySelector('#chooseResults'),count=document.querySelector('#chooseCount'),more=document.querySelector('#chooseMore'),sort=document.querySelector('#chooseSort');let visible=savedVisible(saved?.visible);
+ if(sort)sort.value=saved?.sort==='most-cited'?'most-cited':'default';
  function activeOptions(){return displayOptions(all,scope.value,false)}
  function refreshOptions(){
   const eligible=exactFormOptions(all).filter(o=>scope.value==='ALL'||o.measurementScope===scope.value);
@@ -111,9 +122,11 @@ function matches(o,key){const wanted=[...selected[key]];return !wanted.length||w
   const shown=pageRows(rows,scope.value,visible),cards=groupedCards(shown,scope.value);
   results.innerHTML=cards?(scope.value==='ALL'?cards:`<div class="result-grid">${cards}</div>`):'<p class="empty">No matching options. Try changing the collection or removing a filter.</p>';
   more.hidden=shown.length>=rows.length;more.textContent=`Show more results (${shown.length} of ${rows.length})`;
+  saveDiscoveryState('choose',{scope:scope.value,sort:sort?.value,visible,selected:Object.fromEntries(Object.entries(selected).map(([k,v])=>[k,[...v]]))});
  }
  for(const key of Object.keys(options)){if(key==='topic')continue;const available=new Set(all.flatMap(o=>valsFor(o,key)));options[key]=options[key].filter(o=>available.has(o.value))}
  refreshOptions();
+ for(const key of Object.keys(selected)){const values=saved?.selected?.[key];if(Array.isArray(values))for(const v of values)if(options[key].some(o=>o.value===v))selected[key].add(v)}
  more.addEventListener('click',()=>{visible+=60;render()});
  for(const key of Object.keys(selected)){
   drawOptions(key);drawSelected(key);
@@ -124,5 +137,66 @@ function matches(o,key){const wanted=[...selected[key]];return !wanted.length||w
  scope.addEventListener('change',()=>{refreshOptions();drawOptions('topic');drawSelected('topic');render(true)});
  sort?.addEventListener('change',()=>render(true));
  document.querySelector('#resetFilters').addEventListener('click',()=>{for(const k of Object.keys(selected)){selected[k].clear();drawOptions(k);drawSelected(k)}render(true)});
- render(true);
+ render();
 })();
+// Viewport-aware multi-selects. Keep native details/summary and checkbox semantics.
+function initChooserDropdowns(){
+ const sidebar=document.querySelector('#chooserFilters');
+ const details=[...sidebar.querySelectorAll('details.multi-select')];
+ const EDGE=8,GAP=6,MAX_HEIGHT=300,STICKY_TOP=30;
+ let active=null,frame=0;
+ function viewport(){
+  const v=window.visualViewport;
+  return {left:v?.offsetLeft||0,top:v?.offsetTop||0,width:v?.width||document.documentElement.clientWidth,height:v?.height||document.documentElement.clientHeight};
+ }
+ function close(detail,restoreFocus=false){
+  if(!detail)return;
+  if(restoreFocus)detail.querySelector('summary').focus({preventScroll:true});
+  detail.open=false;
+  detail.classList.remove('dropdown-positioned');
+  if(active===detail)active=null;
+ }
+ function layout(){
+  const v=viewport(),bottom=v.top+v.height,right=v.left+v.width;
+  // A sticky sidebar taller than the screen makes its lower controls unreachable.
+  sidebar.classList.toggle('fits-viewport',sidebar.getBoundingClientRect().height<=v.height-STICKY_TOP-EDGE);
+  if(!active||!active.open)return;
+  const summary=active.querySelector('summary'),panel=active.querySelector('.multi-panel'),r=summary.getBoundingClientRect();
+  if(r.bottom<=v.top||r.top>=bottom||r.right<=v.left||r.left>=right){close(active,panel.contains(document.activeElement));return;}
+  const width=Math.min(r.width+2,v.width-2*EDGE);
+  const left=Math.max(v.left+EDGE,Math.min(r.left-1,right-EDGE-width));
+  panel.style.width=`${Math.max(1,width)}px`;
+  const desired=Math.min(MAX_HEIGHT,panel.scrollHeight+2);
+  const below=Math.max(0,bottom-EDGE-r.bottom-GAP),above=Math.max(0,r.top-v.top-EDGE-GAP);
+  const upwards=below<desired&&above>below;
+  const maxHeight=Math.min(MAX_HEIGHT,upwards?above:below);
+  panel.style.maxHeight=`${Math.max(0,maxHeight)}px`;
+  const height=panel.getBoundingClientRect().height;
+  panel.style.left=`${left}px`;
+  panel.style.top=`${upwards?Math.max(v.top+EDGE,r.top-GAP-height):r.bottom+GAP}px`;
+  active.classList.add('dropdown-positioned');
+ }
+ function schedule(){if(!frame)frame=requestAnimationFrame(()=>{frame=0;layout()});}
+ sidebar.classList.add('viewport-dropdowns');
+ for(const detail of details){
+  detail.addEventListener('toggle',()=>{
+   if(detail.open){if(active&&active!==detail)close(active);active=detail;layout();}
+   else {detail.classList.remove('dropdown-positioned');if(active===detail)active=null;schedule();}
+  });
+  detail.addEventListener('keydown',e=>{if(e.key==='Escape'&&detail.open){e.preventDefault();e.stopPropagation();close(detail,true);}});
+  detail.addEventListener('focusout',e=>{if(detail.open&&e.relatedTarget&&!detail.contains(e.relatedTarget))close(detail);});
+ }
+ document.addEventListener('pointerdown',e=>{if(active&&!active.contains(e.target))close(active);});
+ window.addEventListener('scroll',schedule,{passive:true,capture:true});
+ window.addEventListener('resize',schedule,{passive:true});
+ window.visualViewport?.addEventListener('resize',schedule,{passive:true});
+ window.visualViewport?.addEventListener('scroll',schedule,{passive:true});
+ if(typeof ResizeObserver!=='undefined'){
+  const observer=new ResizeObserver(schedule);
+  observer.observe(sidebar);
+  for(const detail of details){observer.observe(detail.querySelector('summary'));observer.observe(detail.querySelector('.option-list'));}
+ }
+ layout();
+}
+// The regression-test harness uses a minimal DOM without browser layout.
+if(typeof window!=='undefined')initChooserDropdowns();
